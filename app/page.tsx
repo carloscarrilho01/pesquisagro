@@ -1,69 +1,150 @@
-import Image from "next/image";
+import Link from 'next/link'
 
-export default function Home() {
+const PREVIEW_ROWS = [
+  { supplier: 'Distribuidora Agro Sul', city: 'Campinas', km: 28, price: 24.90, unit: 'L', payment: 'À vista' },
+  { supplier: 'Cooperativa do Vale', city: 'Ribeirão Preto', km: 45, price: 26.50, unit: 'L', payment: 'Safra' },
+  { supplier: 'Agroquímica Leste', city: 'São José do Rio Preto', km: 67, price: 28.00, unit: 'L', payment: 'A prazo' },
+]
+
+function formatBRL(n: number) {
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(n)
+}
+
+export default function HomePage() {
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <div className="min-h-screen bg-[#071a0d] text-[#f0ebe2]">
+      <nav className="max-w-7xl mx-auto px-6 py-5 flex items-center justify-between">
+        <span className="text-[#f0ebe2] font-semibold tracking-tight">AgroCompare</span>
+        <Link
+          href="/dashboard"
+          className="text-sm text-[#7a9878] hover:text-[#f0ebe2] transition-colors"
+        >
+          Entrar
+        </Link>
+      </nav>
+
+      {/* Hero */}
+      <section className="max-w-7xl mx-auto px-6 pt-16 pb-24">
+        <div className="grid lg:grid-cols-[1fr_1.1fr] gap-16 items-center">
+          <div className="space-y-8">
+            <div className="space-y-5">
+              <h1 className="font-heading text-6xl xl:text-7xl leading-[1.0] text-[#f0ebe2]">
+                Preços reais<br />
+                de insumos<br />
+                da sua região.
+              </h1>
+              <p className="text-[#7a9878] text-lg leading-relaxed max-w-sm">
+                Dados de NF-e reais, atualizados todo dia. Sem cotação de balcão,
+                sem achismo. Leve números para a reunião com o fornecedor.
+              </p>
+            </div>
+
+            <div className="flex gap-3 flex-wrap">
+              <Link
+                href="/dashboard"
+                className="inline-flex items-center px-7 py-3.5 bg-[#3dba5a] hover:bg-[#4ece6a] text-[#071a0d] font-bold rounded-lg transition-colors"
+              >
+                Consultar grátis
+              </Link>
+              <a
+                href="#como-funciona"
+                className="inline-flex items-center px-7 py-3.5 text-[#7a9878] hover:text-[#f0ebe2] transition-colors"
+              >
+                Como funciona →
+              </a>
+            </div>
+
+            <div className="flex items-center gap-4 text-sm text-[#4a6a4a]">
+              <span>1,3 milhão de registros</span>
+              <span>·</span>
+              <span>90 dias de histórico</span>
+              <span>·</span>
+              <span>até 200 km de raio</span>
+            </div>
+          </div>
+
+          {/* Preview do resultado */}
+          <div className="bg-[#0d2b16] rounded-2xl p-5 ring-1 ring-white/5 space-y-4">
+            <div>
+              <p className="text-[#4a6a4a] text-xs mb-3">Glifosato 480g/L · São Paulo, SP</p>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { label: 'menor', value: 24.90, color: 'text-[#3dba5a]' },
+                  { label: 'média', value: 32.40, color: 'text-[#f0ebe2]' },
+                  { label: 'maior', value: 38.70, color: 'text-[#e06060]' },
+                ].map(stat => (
+                  <div key={stat.label}>
+                    <p className="text-[#4a6a4a] text-xs mb-0.5">{stat.label}</p>
+                    <p className={`${stat.color} font-bold text-xl leading-none`}>{formatBRL(stat.value)}</p>
+                    <p className="text-[#4a6a4a] text-xs mt-0.5">por litro</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-0.5">
+              {PREVIEW_ROWS.map((row, i) => (
+                <div
+                  key={i}
+                  className={`flex items-center justify-between py-2.5 px-3 rounded-lg ${i === 0 ? 'bg-[#1a3d20]' : ''}`}
+                >
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[#f0ebe2] text-sm">{row.supplier}</p>
+                    <p className="text-[#4a6a4a] text-xs">{row.city} · {row.km} km</p>
+                  </div>
+                  <div className="text-right ml-4 shrink-0">
+                    <p className={`font-bold text-sm ${i === 0 ? 'text-[#3dba5a]' : 'text-[#f0ebe2]'}`}>
+                      {formatBRL(row.price)}/{row.unit}
+                    </p>
+                    <p className="text-[#4a6a4a] text-xs">{row.payment}</p>
+                  </div>
+                </div>
+              ))}
+              {/* Paywall hint */}
+              <div className="relative h-10 overflow-hidden rounded-lg">
+                <div className="flex items-center justify-between py-2.5 px-3 opacity-20">
+                  <div>
+                    <div className="w-28 h-2.5 rounded bg-[#f0ebe2]" />
+                    <div className="w-16 h-2 rounded bg-[#7a9878] mt-1.5" />
+                  </div>
+                  <div className="w-14 h-2.5 rounded bg-[#f0ebe2]" />
+                </div>
+                <div className="absolute inset-0 bg-gradient-to-t from-[#0d2b16] via-[#0d2b16]/70 to-transparent" />
+              </div>
+            </div>
+          </div>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+      </section>
+
+      {/* Como funciona */}
+      <section id="como-funciona" className="border-t border-white/5 max-w-7xl mx-auto px-6 py-20">
+        <h2 className="font-heading text-4xl text-[#f0ebe2] mb-14">Como funciona</h2>
+        <div className="grid md:grid-cols-3 gap-10">
+          {[
+            {
+              n: '1',
+              title: 'Busque o produto',
+              body: 'Digite o nome comercial ou princípio ativo. O sistema reconhece glifosato, Miravis Duo, ureia — como você escreve na lavoura.',
+            },
+            {
+              n: '2',
+              title: 'Veja os preços da sua região',
+              body: 'Os registros vêm de NF-e emitidas nos últimos 90 dias, num raio de até 200 km da sua cidade. Nada de cotação de balcão.',
+            },
+            {
+              n: '3',
+              title: 'Negocie com dados na mão',
+              body: 'Leve a comparação para a reunião com o fornecedor. Produtor que sabe quanto o vizinho pagou negocia melhor.',
+            },
+          ].map(step => (
+            <div key={step.n} className="space-y-3">
+              <span className="font-heading text-6xl leading-none text-[#1e3f1e]">{step.n}</span>
+              <h3 className="text-[#f0ebe2] font-semibold text-lg">{step.title}</h3>
+              <p className="text-[#7a9878] leading-relaxed">{step.body}</p>
+            </div>
+          ))}
         </div>
-      </main>
+      </section>
     </div>
-  );
+  )
 }

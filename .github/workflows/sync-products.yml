@@ -1,0 +1,38 @@
+name: Sync Products
+
+on:
+  schedule:
+    - cron: '0 3 1 * *'   # Dia 1 de cada mês às 03:00 UTC
+  workflow_dispatch:        # Botão manual no GitHub Actions
+
+jobs:
+  sync:
+    name: Importar produtos do MAPA
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: 1 — AGROFIT Formulados
+        run: npx tsx scripts/import-agrofit-csv.ts
+
+      - name: 2 — AGROFIT Técnico + SIPEAGRO Registrados
+        run: npx tsx scripts/import-agrofit-tecnico.ts
+
+      - name: 3 — SIGEF Sementes + SIPEAGRO Cancelados
+        run: npx tsx scripts/import-sementes-cancelados.ts
