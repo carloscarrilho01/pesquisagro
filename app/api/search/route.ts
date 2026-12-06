@@ -11,14 +11,22 @@ interface ProductRow {
 
 const PRODUCT_FIELDS = 'id, name, brand, category, active_ingredients'
 
+function normalize(s: string) {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+}
+
+function titleCase(s: string) {
+  return s.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase())
+}
+
 // Pontua o quanto o produto casa com o termo buscado (maior = melhor)
 function matchScore(p: ProductRow, q: string) {
-  const term = q.toLowerCase()
-  const name = p.name.toLowerCase()
-  const brand = p.brand.toLowerCase()
+  const term = normalize(q)
+  const name = normalize(p.name)
+  const brand = normalize(p.brand)
   if (name === term || brand === term) return 4
   if (name.startsWith(term) || brand.startsWith(term)) return 3
-  if (p.active_ingredients?.some(a => a.toLowerCase() === term)) return 2
+  if (p.active_ingredients?.some(a => normalize(a).includes(term))) return 2
   if (new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(name)) return 1
   return 0
 }
@@ -34,16 +42,37 @@ export async function GET(request: NextRequest) {
   }
 
   const supabase = await createClient()
-  const productFilter = `name.ilike.%${q}%,brand.ilike.%${q}%`
+  const nameFilter = `name.ilike.%${q}%,brand.ilike.%${q}%`
+
+  // Princípio ativo: o filtro de array do Postgres diferencia maiúsculas e exige o
+  // texto exato ("Glifosato" ≠ "glifosato"). Então descobrimos como o ingrediente
+  // está gravado olhando produtos cujo nome contém o termo, e somamos variações
+  // de caixa do próprio termo.
+  const { data: nameMatches } = await supabase
+    .from('products')
+    .select('active_ingredients')
+    .or(nameFilter)
+    .limit(300)
+
+  const qNorm = normalize(q)
+  const ingredientSpellings = new Set<string>([q, q.toLowerCase(), q.toUpperCase(), titleCase(q)])
+  for (const row of (nameMatches ?? []) as { active_ingredients: string[] | null }[]) {
+    for (const ing of row.active_ingredients ?? []) {
+      if (normalize(ing).includes(qNorm)) ingredientSpellings.add(ing)
+    }
+  }
+  const ingredientList = [...ingredientSpellings]
+    .filter(s => s && !/[,(){}"\\]/.test(s))
+    .slice(0, 40)
+    .map(s => `"${s}"`)
+    .join(',')
+  const productFilter = `${nameFilter},active_ingredients.ov.{${ingredientList}}`
 
   const ninetyDaysAgo = new Date()
   ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90)
   const since = ninetyDaysAgo.toISOString().split('T')[0]
 
-  // 1) Preços na região de produtos que casam com o termo.
-  //    Antes a busca pegava só os 10 primeiros produtos do catálogo e depois
-  //    checava preço — com milhares de produtos (ex.: glifosato) os que têm
-  //    preço quase nunca estavam entre esses 10.
+  // 1) Preços na região de produtos que casam com o termo (nome, marca ou princípio ativo)
   const pricedQuery = supabase
     .from('prices')
     .select(`product_id, products!inner(${PRODUCT_FIELDS})`)
@@ -56,8 +85,8 @@ export async function GET(request: NextRequest) {
   const catalogQuery = supabase
     .from('products')
     .select(PRODUCT_FIELDS)
-    .or(`${productFilter},active_ingredients.cs.{"${q}"}`)
-    .limit(50)
+    .or(productFilter)
+    .limit(100)
 
   const [{ data: priced, error: pricedError }, { data: catalog, error: catalogError }] =
     await Promise.all([pricedQuery, catalogQuery])
