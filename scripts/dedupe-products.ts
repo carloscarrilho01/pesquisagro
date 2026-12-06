@@ -13,6 +13,7 @@
  */
 
 import { createClient } from '@supabase/supabase-js'
+import { writeFileSync } from 'fs'
 
 const APPLY = process.argv.includes('--apply')
 
@@ -151,6 +152,10 @@ async function main() {
   console.log(`Produtos no banco: ${products.length}`)
   console.log(`Preços no banco:   ${prices.length}\n`)
 
+  const originals = new Map(products.map(p => [p.id, {
+    name: p.name, brand: p.brand, active_ingredients: p.active_ingredients,
+  }]))
+
   // 1) Encoding
   const encodingFixes: { p: Product; name: string; brand: string; ingredients: string[] }[] = []
   for (const p of products) {
@@ -257,6 +262,23 @@ async function main() {
   }
 
   // ── Gravação ──────────────────────────────────────────────────────────────
+  // Backup de tudo que será alterado/apagado, para poder desfazer
+  const removedIds = merges.flatMap(m => m.remove.map(r => r.id))
+  const priceRefs: { id: string; product_id: string }[] = []
+  for (let i = 0; i < removedIds.length; i += 200) {
+    const { data, error } = await supabase.from('prices').select('id, product_id')
+      .in('product_id', removedIds.slice(i, i + 200))
+    if (error) throw new Error(`backup prices: ${error.message}`)
+    priceRefs.push(...(data ?? []))
+  }
+  writeFileSync('dedupe-backup.json', JSON.stringify({
+    created_at: new Date().toISOString(),
+    encoding_fixes: encodingFixes.map(f => ({ id: f.p.id, before: originals.get(f.p.id) })),
+    merges: merges.map(m => ({ keep: m.keep, removed: m.remove })),
+    moved_prices: priceRefs,
+  }, null, 2))
+  console.log(`Backup salvo em dedupe-backup.json (${removedIds.length} produtos, ${priceRefs.length} preços)`)
+
   console.log('\nGravando correções de encoding...')
   let done = 0
   for (const f of encodingFixes) {

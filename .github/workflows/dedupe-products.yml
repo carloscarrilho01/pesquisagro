@@ -35,3 +35,12 @@ jobs:
       - name: Aplicar
         if: ${{ inputs.apply }}
         run: npx tsx scripts/dedupe-products.ts --apply
+
+      - name: Guardar backup
+        if: ${{ inputs.apply && always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dedupe-backup
+          path: dedupe-backup.json
+          retention-days: 90
+          if-no-files-found: ignore
