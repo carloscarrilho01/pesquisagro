@@ -1,0 +1,291 @@
+/**
+ * Limpeza do catálogo de produtos:
+ *   1. Corrige textos com encoding quebrado (ex.: "Gen�rico", "GenÃ©rico" → "Genérico")
+ *   2. Junta produtos repetidos (mesmo nome) quando um deles é cópia "Genérico"/"outro"
+ *      ou quando têm a mesma marca. Produtos com o mesmo nome e marcas reais
+ *      diferentes continuam separados.
+ *   3. Move preços, alertas, consultas e fila de normalização para o produto mantido,
+ *      completa campos vazios dele com os dados das cópias e apaga as cópias.
+ *
+ * Por padrão roda em modo SIMULAÇÃO (só relatório). Para gravar: --apply
+ *
+ * Uso: npx tsx --env-file=.env.local scripts/dedupe-products.ts [--apply]
+ */
+
+import { createClient } from '@supabase/supabase-js'
+
+const APPLY = process.argv.includes('--apply')
+
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.SUPABASE_SERVICE_ROLE_KEY!,
+  { auth: { persistSession: false } }
+)
+
+interface Product {
+  id: string
+  name: string
+  brand: string
+  category: string
+  active_ingredients: string[] | null
+  mapa_registration: string | null
+  formulation: string | null
+  manufacturer: string | null
+  created_at: string
+}
+
+// ── Encoding ────────────────────────────────────────────────────────────────
+
+const REPLACEMENT_FIXES: [RegExp, string][] = [
+  [/Gen�rico/g, 'Genérico'],
+  [/gen�rico/g, 'genérico'],
+  [/Nitrog�nio/g, 'Nitrogênio'],
+  [/F�sforo/g, 'Fósforo'],
+  [/Pot�ssio/g, 'Potássio'],
+  [/Cloreto de Pot�ssio/g, 'Cloreto de Potássio'],
+  [/Qu�mica/g, 'Química'],
+  [/Biol�gico/g, 'Biológico'],
+]
+
+/** Conserta texto UTF-8 lido como Latin-1 ("GenÃ©rico") e casos conhecidos de "�". */
+function fixEncoding(s: string): string {
+  let out = s
+  if (/[ÃÂ][\u0080-ÿ]/.test(out)) {
+    const decoded = Buffer.from(out, 'latin1').toString('utf8')
+    if (!decoded.includes('�')) out = decoded
+  }
+  for (const [re, rep] of REPLACEMENT_FIXES) out = out.replace(re, rep)
+  return out
+}
+
+// ── Agrupamento ─────────────────────────────────────────────────────────────
+
+function normalize(s: string) {
+  return fixEncoding(s)
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9%]+/g, ' ')
+    .trim()
+}
+
+function isGenericBrand(brand: string) {
+  const b = normalize(brand)
+  return b === '' || b === 'generico'
+}
+
+/** Quanto maior, melhor candidato a ser o produto mantido. */
+function quality(p: Product, priceCount: number) {
+  let score = 0
+  if (!isGenericBrand(p.brand)) score += 8
+  if (p.category !== 'outro') score += 4
+  if ((p.active_ingredients ?? []).length > 0) score += 4
+  if (p.mapa_registration && !p.mapa_registration.startsWith('TEC-')) score += 2
+  if (priceCount > 0) score += 1
+  if (!p.name.includes('�') && !p.brand.includes('�')) score += 1
+  return score
+}
+
+// ── Banco ───────────────────────────────────────────────────────────────────
+
+async function fetchAll<T>(table: string, columns: string): Promise<T[]> {
+  const rows: T[] = []
+  const PAGE = 1000
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase
+      .from(table)
+      .select(columns)
+      .order('id')
+      .range(from, from + PAGE - 1)
+    if (error) throw new Error(`${table}: ${error.message}`)
+    rows.push(...((data ?? []) as T[]))
+    if (!data || data.length < PAGE) break
+  }
+  return rows
+}
+
+async function repoint(table: string, column: string, from: string[], to: string) {
+  for (let i = 0; i < from.length; i += 100) {
+    const chunk = from.slice(i, i + 100)
+    const { error } = await supabase.from(table).update({ [column]: to }).in(column, chunk)
+    if (error) throw new Error(`${table}.${column}: ${error.message}`)
+  }
+}
+
+async function main() {
+  console.log(APPLY ? '⚠️  MODO APLICAR — alterações serão gravadas\n' : '🔎 MODO SIMULAÇÃO — nada será gravado\n')
+
+  const products = await fetchAll<Product>(
+    'products',
+    'id, name, brand, category, active_ingredients, mapa_registration, formulation, manufacturer, created_at'
+  )
+  const prices = await fetchAll<{ product_id: string }>('prices', 'product_id')
+  const priceCount = new Map<string, number>()
+  for (const p of prices) priceCount.set(p.product_id, (priceCount.get(p.product_id) || 0) + 1)
+
+  console.log(`Produtos no banco: ${products.length}`)
+  console.log(`Preços no banco:   ${prices.length}\n`)
+
+  // 1) Encoding
+  const encodingFixes: { p: Product; name: string; brand: string; ingredients: string[] }[] = []
+  for (const p of products) {
+    const name = fixEncoding(p.name)
+    const brand = fixEncoding(p.brand)
+    const ingredients = (p.active_ingredients ?? []).map(fixEncoding)
+    const changed =
+      name !== p.name || brand !== p.brand ||
+      ingredients.some((ing, i) => ing !== (p.active_ingredients ?? [])[i])
+    if (changed) encodingFixes.push({ p, name, brand, ingredients })
+  }
+  const stillBroken = products.filter(p => {
+    const fix = encodingFixes.find(f => f.p.id === p.id)
+    return (fix ? fix.name + fix.brand : p.name + p.brand).includes('�')
+  })
+
+  console.log(`── Encoding: ${encodingFixes.length} produtos a corrigir`)
+  for (const f of encodingFixes.slice(0, 15)) {
+    console.log(`   "${f.p.name}" / "${f.p.brand}"  →  "${f.name}" / "${f.brand}"`)
+  }
+  if (stillBroken.length) {
+    console.log(`   ⚠ ${stillBroken.length} ainda com "�" sem correção automática:`)
+    for (const p of stillBroken.slice(0, 15)) console.log(`     ${p.id}  "${p.name}" / "${p.brand}"`)
+  }
+
+  // Aplica a correção em memória para o agrupamento usar os textos certos
+  for (const f of encodingFixes) {
+    f.p.name = f.name
+    f.p.brand = f.brand
+    f.p.active_ingredients = f.ingredients
+  }
+
+  // 2) Duplicados
+  const byName = new Map<string, Product[]>()
+  for (const p of products) {
+    const key = normalize(p.name)
+    if (!key) continue
+    const list = byName.get(key) ?? []
+    list.push(p)
+    byName.set(key, list)
+  }
+
+  interface Merge { keep: Product; remove: Product[] }
+  const merges: Merge[] = []
+
+  for (const group of byName.values()) {
+    if (group.length < 2) continue
+    const sorted = [...group].sort((a, b) =>
+      quality(b, priceCount.get(b.id) || 0) - quality(a, priceCount.get(a.id) || 0) ||
+      (priceCount.get(b.id) || 0) - (priceCount.get(a.id) || 0) ||
+      a.created_at.localeCompare(b.created_at)
+    )
+
+    // Cada marca real fica com um produto; cópias genéricas vão para o melhor deles.
+    const keepers = new Map<string, Merge>()
+    const generics: Product[] = []
+    for (const p of sorted) {
+      if (isGenericBrand(p.brand)) { generics.push(p); continue }
+      const brandKey = normalize(p.brand)
+      const m = keepers.get(brandKey)
+      if (m) m.remove.push(p)
+      else keepers.set(brandKey, { keep: p, remove: [] })
+    }
+
+    const realBrands = [...keepers.values()]
+    if (realBrands.length === 1) {
+      realBrands[0].remove.push(...generics)
+    } else if (realBrands.length === 0 && generics.length > 1) {
+      realBrands.push({ keep: generics[0], remove: generics.slice(1) })
+    } else if (generics.length) {
+      // Várias marcas reais com o mesmo nome: não dá para saber de qual a cópia é
+      console.log(`   ↷ ignorado (marcas diferentes): "${group[0].name}" — ${[...keepers.keys()].join(', ')}`)
+    }
+
+    for (const m of realBrands) if (m.remove.length) merges.push(m)
+  }
+
+  const removeCount = merges.reduce((n, m) => n + m.remove.length, 0)
+  const pricesMoved = merges.reduce(
+    (n, m) => n + m.remove.reduce((k, r) => k + (priceCount.get(r.id) || 0), 0), 0
+  )
+  console.log(`\n── Duplicados: ${merges.length} grupos, ${removeCount} cópias a remover, ${pricesMoved} preços a mover`)
+  for (const m of merges.slice(0, 40)) {
+    const kp = priceCount.get(m.keep.id) || 0
+    console.log(`   MANTÉM "${m.keep.name}" / ${m.keep.brand} / ${m.keep.category} (${kp} preços)`)
+    for (const r of m.remove) {
+      console.log(`     remove "${r.name}" / ${r.brand} / ${r.category} (${priceCount.get(r.id) || 0} preços)`)
+    }
+  }
+  if (merges.length > 40) console.log(`   … e mais ${merges.length - 40} grupos`)
+
+  if (!APPLY) {
+    console.log('\nSimulação concluída. Rode com --apply para gravar.')
+    return
+  }
+
+  // ── Gravação ──────────────────────────────────────────────────────────────
+  console.log('\nGravando correções de encoding...')
+  let done = 0
+  for (const f of encodingFixes) {
+    const { error } = await supabase.from('products')
+      .update({ name: f.name, brand: f.brand, active_ingredients: f.ingredients })
+      .eq('id', f.p.id)
+    if (error) console.error(`   erro em ${f.p.id}: ${error.message}`)
+    else done++
+  }
+  console.log(`   ${done}/${encodingFixes.length} ok`)
+
+  console.log('Juntando duplicados...')
+  let merged = 0, failed = 0
+  for (const m of merges) {
+    try {
+      const ids = m.remove.map(r => r.id)
+
+      // Completa campos vazios do produto mantido com os dados das cópias
+      const patch: Partial<Product> = {}
+      const donors = m.remove
+      if (m.keep.category === 'outro') {
+        const c = donors.find(d => d.category !== 'outro')?.category
+        if (c) patch.category = c
+      }
+      if (!(m.keep.active_ingredients ?? []).length) {
+        const a = donors.find(d => (d.active_ingredients ?? []).length)?.active_ingredients
+        if (a) patch.active_ingredients = a
+      }
+      if (!m.keep.formulation) {
+        const f = donors.find(d => d.formulation)?.formulation
+        if (f) patch.formulation = f
+      }
+      if (!m.keep.manufacturer) {
+        const f = donors.find(d => d.manufacturer)?.manufacturer
+        if (f) patch.manufacturer = f
+      }
+
+      await repoint('prices', 'product_id', ids, m.keep.id)
+      await repoint('price_alerts', 'product_id', ids, m.keep.id)
+      await repoint('consultations', 'product_id', ids, m.keep.id)
+      await repoint('normalization_queue', 'suggested_product_id', ids, m.keep.id)
+
+      const { error: delError } = await supabase.from('products').delete().in('id', ids)
+      if (delError) throw new Error(`delete: ${delError.message}`)
+
+      if (Object.keys(patch).length) {
+        const { error } = await supabase.from('products').update(patch).eq('id', m.keep.id)
+        if (error) throw new Error(`update: ${error.message}`)
+      }
+      merged++
+    } catch (e) {
+      failed++
+      console.error(`   erro em "${m.keep.name}": ${(e as Error).message}`)
+    }
+    if (merged % 200 === 0) process.stdout.write(`   ${merged}/${merges.length}\r`)
+  }
+  console.log(`   ✅ ${merged} grupos juntados, ${failed} com erro`)
+
+  const { count } = await supabase.from('products').select('id', { count: 'exact', head: true })
+  console.log(`\nProdutos no banco agora: ${count}`)
+}
+
+main().catch(e => {
+  console.error(e)
+  process.exit(1)
+})

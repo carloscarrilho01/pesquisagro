@@ -1,0 +1,37 @@
+name: Limpar produtos duplicados
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Gravar no banco? (false = só simulação/relatório)'
+        type: boolean
+        default: false
+
+jobs:
+  dedupe:
+    name: Deduplicar catálogo
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - run: npm ci
+
+      - name: Simulação
+        if: ${{ !inputs.apply }}
+        run: npx tsx scripts/dedupe-products.ts
+
+      - name: Aplicar
+        if: ${{ inputs.apply }}
+        run: npx tsx scripts/dedupe-products.ts --apply

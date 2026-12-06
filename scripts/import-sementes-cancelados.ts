@@ -11,6 +11,7 @@ import http from 'http'
 import { createClient } from '@supabase/supabase-js'
 import { parse } from 'csv-parse'
 import { Writable } from 'stream'
+import { loadExistingNames, normalizeName } from './lib/existing-names'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -214,6 +215,9 @@ async function importCancelados() {
   }
   console.log(`   ${existing.size.toLocaleString()} registros TEC já no banco`)
 
+  const existingNames = await loadExistingNames(supabase)
+  console.log(`   ${existingNames.size.toLocaleString()} nomes de produtos já no banco`)
+
   const stream = await downloadStream(URLS.sipeagro)
   const rows: object[] = []
   let read = 0, skipped = 0
@@ -237,6 +241,10 @@ async function importCancelados() {
 
         const mapaReg = id && id !== 'Cancelado' ? `TEC-${id}` : null
         if (mapaReg && existing.has(mapaReg)) { skipped++; return cb() }
+        // Já existe produto com esse nome (ex.: formulado do AGROFIT): não cria cópia "Genérico"
+        const key = normalizeName(name)
+        if (existingNames.has(key)) { skipped++; return cb() }
+        existingNames.add(key)
 
         rows.push({
           name,
