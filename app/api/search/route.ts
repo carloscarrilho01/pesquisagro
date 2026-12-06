@@ -15,6 +15,20 @@ function normalize(s: string) {
   return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 }
 
+// "ureia" -> "_r__a": casa "ureia", "uréia", "URÉIA"… (ilike já ignora caixa)
+function accentLoosePattern(q: string) {
+  if (normalize(q).replace(/[^a-z0-9]/g, '').length < 4) return q
+  return q.replace(/[aeioucnáàâãéêíóôõúüçñ]/gi, '_')
+}
+
+function matchesTerm(p: ProductRow, qNorm: string) {
+  return (
+    normalize(p.name).includes(qNorm) ||
+    normalize(p.brand).includes(qNorm) ||
+    (p.active_ingredients ?? []).some(a => normalize(a).includes(qNorm))
+  )
+}
+
 function titleCase(s: string) {
   return s.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase())
 }
@@ -33,8 +47,8 @@ function matchScore(p: ProductRow, q: string) {
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url)
-  // Remove caracteres que quebram a sintaxe de filtros do PostgREST
-  const q = searchParams.get('q')?.replace(/[,()%*{}"\\]/g, ' ').replace(/\s+/g, ' ').trim()
+  // Remove só o que não pode ir dentro de um valor entre aspas do PostgREST
+  const q = searchParams.get('q')?.replace(/["\\%*]/g, ' ').replace(/\s+/g, ' ').trim()
   const state = searchParams.get('state') || ''
 
   if (!q || q.length < 2) {
@@ -42,7 +56,11 @@ export async function GET(request: NextRequest) {
   }
 
   const supabase = await createClient()
-  const nameFilter = `name.ilike.%${q}%,brand.ilike.%${q}%`
+  // Valores entre aspas permitem vírgula/parênteses no termo (ex.: "2,4-D").
+  // Letras que podem ter acento viram "_" (curinga de 1 caractere) para a busca
+  // ignorar acentos; o resultado é refinado depois, em JS, com o termo normalizado.
+  const pattern = accentLoosePattern(q)
+  const nameFilter = `name.ilike."%${pattern}%",brand.ilike."%${pattern}%"`
 
   // Princípio ativo: o filtro de array do Postgres diferencia maiúsculas e exige o
   // texto exato ("Glifosato" ≠ "glifosato"). Então descobrimos como o ingrediente
@@ -62,7 +80,7 @@ export async function GET(request: NextRequest) {
     }
   }
   const ingredientList = [...ingredientSpellings]
-    .filter(s => s && !/[,(){}"\\]/.test(s))
+    .filter(s => s && !/["\\{}]/.test(s))
     .slice(0, 40)
     .map(s => `"${s}"`)
     .join(',')
@@ -86,7 +104,7 @@ export async function GET(request: NextRequest) {
     .from('products')
     .select(PRODUCT_FIELDS)
     .or(productFilter)
-    .limit(100)
+    .limit(300)
 
   const [{ data: priced, error: pricedError }, { data: catalog, error: catalogError }] =
     await Promise.all([pricedQuery, catalogQuery])
@@ -101,12 +119,12 @@ export async function GET(request: NextRequest) {
 
   for (const row of (priced ?? []) as unknown as { product_id: string; products: ProductRow | ProductRow[] }[]) {
     const product = Array.isArray(row.products) ? row.products[0] : row.products
-    if (!product) continue
+    if (!product || !matchesTerm(product, qNorm)) continue
     products.set(product.id, product)
     counts.set(product.id, (counts.get(product.id) || 0) + 1)
   }
   for (const p of (catalog ?? []) as ProductRow[]) {
-    if (!products.has(p.id)) products.set(p.id, p)
+    if (!products.has(p.id) && matchesTerm(p, qNorm)) products.set(p.id, p)
   }
 
   const results = [...products.values()]
