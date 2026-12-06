@@ -22,14 +22,16 @@ export default function RegionSelector({ current, onChange }: RegionSelectorProp
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   useEffect(() => {
-    if (query.length < 2) { setSuggestions([]); return }
     clearTimeout(debounceRef.current)
+    if (query.length < 2) { setSuggestions([]); return }
+    let cancelled = false
     debounceRef.current = setTimeout(async () => {
       try {
         const res = await fetch(
           `https://servicodados.ibge.gov.br/api/v1/localidades/municipios?nome=${encodeURIComponent(query)}&orderBy=nome`
         )
         const data = await res.json()
+        if (cancelled) return
         setSuggestions(
           data.slice(0, 8).map((m: { nome: string; microrregiao: { mesorregiao: { UF: { sigla: string } } } }) => ({
             city: m.nome,
@@ -38,6 +40,7 @@ export default function RegionSelector({ current, onChange }: RegionSelectorProp
         )
       } catch {}
     }, 300)
+    return () => { cancelled = true; clearTimeout(debounceRef.current) }
   }, [query])
 
   async function handleGps() {

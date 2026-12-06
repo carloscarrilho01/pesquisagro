@@ -19,30 +19,54 @@ export default function SearchBar({ city, state, onSelect }: SearchBarProps) {
   const [open, setOpen] = useState(false)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const inputRef = useRef<HTMLInputElement>(null)
+  // Ignora a próxima mudança de query quando ela vem de uma seleção (não de digitação)
+  const skipNextFetchRef = useRef(false)
+  // Identifica a requisição mais recente para descartar respostas atrasadas
+  const requestIdRef = useRef(0)
 
   useEffect(() => {
+    clearTimeout(debounceRef.current)
+
+    if (skipNextFetchRef.current) {
+      skipNextFetchRef.current = false
+      return
+    }
+
     if (query.length < 2) {
+      requestIdRef.current++
       setResults([])
       setOpen(false)
       return
     }
 
-    clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(async () => {
+      const requestId = ++requestIdRef.current
       setLoading(true)
       try {
         const res = await fetch(`/api/search?q=${encodeURIComponent(query)}&city=${city}&state=${state}`)
         const data = await res.json()
+        if (requestId !== requestIdRef.current) return
         setResults(data.results || [])
         setOpen(true)
-      } catch {}
-      setLoading(false)
+      } catch {
+      } finally {
+        if (requestId === requestIdRef.current) setLoading(false)
+      }
     }, 300)
+
+    return () => clearTimeout(debounceRef.current)
   }, [query, city, state])
 
   function handleSelect(item: SearchAutocompleteItem) {
+    // Cancela qualquer busca pendente ou em andamento para que as sugestões não reapareçam
+    clearTimeout(debounceRef.current)
+    requestIdRef.current++
+    if (item.name !== query) skipNextFetchRef.current = true
     setQuery(item.name)
+    setResults([])
     setOpen(false)
+    setLoading(false)
+    inputRef.current?.blur()
     onSelect(item)
   }
 
@@ -55,20 +79,25 @@ export default function SearchBar({ city, state, onSelect }: SearchBarProps) {
       return
     }
     // Otherwise fetch immediately and auto-select first result
+    clearTimeout(debounceRef.current)
+    const requestId = ++requestIdRef.current
     setLoading(true)
     try {
       const res = await fetch(`/api/search?q=${encodeURIComponent(query)}&city=${city}&state=${state}`)
       const data = await res.json()
+      if (requestId !== requestIdRef.current) return
       const fetched: SearchAutocompleteItem[] = data.results || []
-      setResults(fetched)
       if (fetched.length > 0) {
         const best = fetched.find(r => r.has_prices_in_region) ?? fetched[0]
         handleSelect(best)
       } else {
+        setResults(fetched)
         setOpen(true)
       }
-    } catch {}
-    setLoading(false)
+    } catch {
+    } finally {
+      if (requestId === requestIdRef.current) setLoading(false)
+    }
   }
 
   const withPrice = results.filter(r => r.has_prices_in_region)
