@@ -1,10 +1,32 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 
+interface ProductRow {
+  id: string
+  name: string
+  brand: string
+  category: string
+  active_ingredients: string[] | null
+}
+
+const PRODUCT_FIELDS = 'id, name, brand, category, active_ingredients'
+
+// Pontua o quanto o produto casa com o termo buscado (maior = melhor)
+function matchScore(p: ProductRow, q: string) {
+  const term = q.toLowerCase()
+  const name = p.name.toLowerCase()
+  const brand = p.brand.toLowerCase()
+  if (name === term || brand === term) return 4
+  if (name.startsWith(term) || brand.startsWith(term)) return 3
+  if (p.active_ingredients?.some(a => a.toLowerCase() === term)) return 2
+  if (new RegExp(`\\b${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(name)) return 1
+  return 0
+}
+
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url)
-  const q = searchParams.get('q')?.trim()
-  const city = searchParams.get('city') || ''
+  // Remove caracteres que quebram a sintaxe de filtros do PostgREST
+  const q = searchParams.get('q')?.replace(/[,()%*{}"\\]/g, ' ').replace(/\s+/g, ' ').trim()
   const state = searchParams.get('state') || ''
 
   if (!q || q.length < 2) {
@@ -12,54 +34,71 @@ export async function GET(request: NextRequest) {
   }
 
   const supabase = await createClient()
+  const productFilter = `name.ilike.%${q}%,brand.ilike.%${q}%`
 
-  // Busca produtos com pg_trgm
-  const { data: products, error } = await supabase
-    .from('products')
-    .select('id, name, brand, category, active_ingredients')
-    .or(`name.ilike.%${q}%,brand.ilike.%${q}%,active_ingredients.cs.{${q}}`)
-    .limit(10)
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
-  }
-
-  if (!products?.length) {
-    return NextResponse.json({ results: [] })
-  }
-
-  // Para cada produto, verifica se tem preço na região
-  const productIds = products.map(p => p.id)
   const ninetyDaysAgo = new Date()
   ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90)
+  const since = ninetyDaysAgo.toISOString().split('T')[0]
 
-  const { data: priceCounts } = await supabase
+  // 1) Preços na região de produtos que casam com o termo.
+  //    Antes a busca pegava só os 10 primeiros produtos do catálogo e depois
+  //    checava preço — com milhares de produtos (ex.: glifosato) os que têm
+  //    preço quase nunca estavam entre esses 10.
+  const pricedQuery = supabase
     .from('prices')
-    .select('product_id')
-    .in('product_id', productIds)
+    .select(`product_id, products!inner(${PRODUCT_FIELDS})`)
     .eq('buyer_state', state)
-    .gte('nfe_date', ninetyDaysAgo.toISOString().split('T')[0])
+    .gte('nfe_date', since)
+    .or(productFilter, { referencedTable: 'products' })
+    .limit(1000)
 
-  const countsMap = new Map<string, number>()
-  priceCounts?.forEach(p => {
-    countsMap.set(p.product_id, (countsMap.get(p.product_id) || 0) + 1)
-  })
+  // 2) Produtos do catálogo que casam com o termo (para mostrar mesmo sem preço)
+  const catalogQuery = supabase
+    .from('products')
+    .select(PRODUCT_FIELDS)
+    .or(`${productFilter},active_ingredients.cs.{"${q}"}`)
+    .limit(50)
 
-  const results = products.map(p => ({
-    product_id: p.id,
-    name: p.name,
-    brand: p.brand,
-    category: p.category,
-    record_count: countsMap.get(p.id) || 0,
-    has_prices_in_region: (countsMap.get(p.id) || 0) > 0,
-  }))
+  const [{ data: priced, error: pricedError }, { data: catalog, error: catalogError }] =
+    await Promise.all([pricedQuery, catalogQuery])
 
-  // Ordena: com preço na região primeiro
-  results.sort((a, b) => {
-    if (a.has_prices_in_region && !b.has_prices_in_region) return -1
-    if (!a.has_prices_in_region && b.has_prices_in_region) return 1
-    return b.record_count - a.record_count
-  })
+  if (catalogError) {
+    return NextResponse.json({ error: catalogError.message }, { status: 500 })
+  }
+  if (pricedError) console.error('search: erro ao buscar preços', pricedError.message)
+
+  const products = new Map<string, ProductRow>()
+  const counts = new Map<string, number>()
+
+  for (const row of (priced ?? []) as unknown as { product_id: string; products: ProductRow | ProductRow[] }[]) {
+    const product = Array.isArray(row.products) ? row.products[0] : row.products
+    if (!product) continue
+    products.set(product.id, product)
+    counts.set(product.id, (counts.get(product.id) || 0) + 1)
+  }
+  for (const p of (catalog ?? []) as ProductRow[]) {
+    if (!products.has(p.id)) products.set(p.id, p)
+  }
+
+  const results = [...products.values()]
+    .map(p => ({
+      product_id: p.id,
+      name: p.name,
+      brand: p.brand,
+      category: p.category,
+      record_count: counts.get(p.id) || 0,
+      has_prices_in_region: (counts.get(p.id) || 0) > 0,
+      score: matchScore(p, q),
+    }))
+    .sort((a, b) => {
+      // Com preço na região primeiro, depois mais registros, depois melhor correspondência e nome mais curto
+      if (a.has_prices_in_region !== b.has_prices_in_region) return a.has_prices_in_region ? -1 : 1
+      if (a.record_count !== b.record_count) return b.record_count - a.record_count
+      if (a.score !== b.score) return b.score - a.score
+      return a.name.length - b.name.length
+    })
+    .slice(0, 10)
+    .map(({ score: _score, ...r }) => r)
 
   return NextResponse.json({ results })
 }

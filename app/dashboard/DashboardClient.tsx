@@ -39,7 +39,7 @@ export default function DashboardClient({ name, city, state: initialState, plan,
   }, [])
 
   return (
-    <div className="min-h-screen bg-[#071a0d] text-[#f0ebe2]">
+    <div className="min-h-dvh bg-[#071a0d] text-[#f0ebe2] pb-16">
       {/* Nav — sem barra de fundo separada, integrado ao body */}
       <nav className="max-w-6xl mx-auto px-4 sm:px-6 pt-4 pb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center justify-between sm:justify-start sm:gap-5">

@@ -126,5 +126,11 @@
   }
   html {
     @apply font-sans;
+    /* Fundo escuro do app: evita faixa branca no fim da tela/overscroll no celular */
+    background-color: #071a0d;
+  }
+  body {
+    background-color: #071a0d;
+    min-height: 100dvh;
   }
 }
