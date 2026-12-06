@@ -45,6 +45,11 @@ const REPLACEMENT_FIXES: [RegExp, string][] = [
   [/Cloreto de Pot�ssio/g, 'Cloreto de Potássio'],
   [/Qu�mica/g, 'Química'],
   [/Biol�gico/g, 'Biológico'],
+  [/Monoam�nico/g, 'Monoamônico'],
+  [/Diam�nico/g, 'Diamônico'],
+  [/Am�nio/g, 'Amônio'],
+  [/C�lcio/g, 'Cálcio'],
+  [/Magn�sio/g, 'Magnésio'],
 ]
 
 /** Conserta texto UTF-8 lido como Latin-1 ("GenÃ©rico") e casos conhecidos de "�". */
@@ -67,6 +72,26 @@ function normalize(s: string) {
     .toLowerCase()
     .replace(/[^a-z0-9%]+/g, ' ')
     .trim()
+}
+
+// Mesma empresa com nomes diferentes nas fontes do MAPA
+const BRAND_ALIASES: Record<string, string> = {
+  'ctva protecao': 'corteva',
+  'dow': 'corteva',
+  'dow agrosciences': 'corteva',
+  'dupont': 'corteva',
+  'arysta': 'upl',
+  'monsanto': 'bayer',
+}
+
+function brandKey(brand: string) {
+  const b = normalize(brand)
+  return BRAND_ALIASES[b] ?? b
+}
+
+/** Uma cópia genérica só é juntada se não for de outra categoria (ex.: semente "Calypso" ≠ inseticida "Calypso"). */
+function compatibleCategory(copy: Product, keep: Product) {
+  return copy.category === 'outro' || copy.category === keep.category
 }
 
 function isGenericBrand(brand: string) {
@@ -184,17 +209,26 @@ async function main() {
     const generics: Product[] = []
     for (const p of sorted) {
       if (isGenericBrand(p.brand)) { generics.push(p); continue }
-      const brandKey = normalize(p.brand)
-      const m = keepers.get(brandKey)
+      const key = brandKey(p.brand)
+      const m = keepers.get(key)
       if (m) m.remove.push(p)
-      else keepers.set(brandKey, { keep: p, remove: [] })
+      else keepers.set(key, { keep: p, remove: [] })
     }
 
     const realBrands = [...keepers.values()]
     if (realBrands.length === 1) {
-      realBrands[0].remove.push(...generics)
+      const keep = realBrands[0].keep
+      const ok = generics.filter(g => compatibleCategory(g, keep))
+      realBrands[0].remove.push(...ok)
+      const skipped = generics.filter(g => !compatibleCategory(g, keep))
+      if (skipped.length) {
+        console.log(`   ↷ mantido separado (categoria diferente): "${keep.name}" ${keep.category} ≠ ${skipped.map(g => g.category).join(', ')}`)
+      }
     } else if (realBrands.length === 0 && generics.length > 1) {
-      realBrands.push({ keep: generics[0], remove: generics.slice(1) })
+      // Só cópias genéricas: junta as de mesma categoria (ou "outro") com a melhor
+      const keep = generics[0]
+      const rest = generics.slice(1).filter(g => compatibleCategory(g, keep) || keep.category === 'outro' && g.category === 'outro')
+      if (rest.length) realBrands.push({ keep, remove: rest })
     } else if (generics.length) {
       // Várias marcas reais com o mesmo nome: não dá para saber de qual a cópia é
       console.log(`   ↷ ignorado (marcas diferentes): "${group[0].name}" — ${[...keepers.keys()].join(', ')}`)
