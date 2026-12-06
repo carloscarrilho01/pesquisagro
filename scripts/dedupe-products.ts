@@ -130,14 +130,6 @@ async function fetchAll<T>(table: string, columns: string): Promise<T[]> {
   return rows
 }
 
-async function repoint(table: string, column: string, from: string[], to: string) {
-  for (let i = 0; i < from.length; i += 100) {
-    const chunk = from.slice(i, i + 100)
-    const { error } = await supabase.from(table).update({ [column]: to }).in(column, chunk)
-    if (error) throw new Error(`${table}.${column}: ${error.message}`)
-  }
-}
-
 async function main() {
   console.log(APPLY ? '⚠️  MODO APLICAR — alterações serão gravadas\n' : '🔎 MODO SIMULAÇÃO — nada será gravado\n')
 
@@ -291,51 +283,76 @@ async function main() {
   console.log(`   ${done}/${encodingFixes.length} ok`)
 
   console.log('Juntando duplicados...')
-  let merged = 0, failed = 0
-  for (const m of merges) {
-    try {
-      const ids = m.remove.map(r => r.id)
+  const target = new Map<string, string>()  // id da cópia -> id do produto mantido
+  for (const m of merges) for (const r of m.remove) target.set(r.id, m.keep.id)
 
-      // Completa campos vazios do produto mantido com os dados das cópias
-      const patch: Partial<Product> = {}
-      const donors = m.remove
-      if (m.keep.category === 'outro') {
-        const c = donors.find(d => d.category !== 'outro')?.category
-        if (c) patch.category = c
-      }
-      if (!(m.keep.active_ingredients ?? []).length) {
-        const a = donors.find(d => (d.active_ingredients ?? []).length)?.active_ingredients
-        if (a) patch.active_ingredients = a
-      }
-      if (!m.keep.formulation) {
-        const f = donors.find(d => d.formulation)?.formulation
-        if (f) patch.formulation = f
-      }
-      if (!m.keep.manufacturer) {
-        const f = donors.find(d => d.manufacturer)?.manufacturer
-        if (f) patch.manufacturer = f
-      }
-
-      await repoint('prices', 'product_id', ids, m.keep.id)
-      await repoint('price_alerts', 'product_id', ids, m.keep.id)
-      await repoint('consultations', 'product_id', ids, m.keep.id)
-      await repoint('normalization_queue', 'suggested_product_id', ids, m.keep.id)
-
-      const { error: delError } = await supabase.from('products').delete().in('id', ids)
-      if (delError) throw new Error(`delete: ${delError.message}`)
-
-      if (Object.keys(patch).length) {
-        const { error } = await supabase.from('products').update(patch).eq('id', m.keep.id)
-        if (error) throw new Error(`update: ${error.message}`)
-      }
-      merged++
-    } catch (e) {
-      failed++
-      console.error(`   erro em "${m.keep.name}": ${(e as Error).message}`)
+  // 1) Move referências: busca só as linhas que apontam para cópias e
+  //    atualiza agrupando pelo produto de destino.
+  const refs: [string, string][] = [
+    ['prices', 'product_id'],
+    ['price_alerts', 'product_id'],
+    ['consultations', 'product_id'],
+    ['normalization_queue', 'suggested_product_id'],
+  ]
+  for (const [table, column] of refs) {
+    const rows: { id: string; ref: string }[] = []
+    for (let i = 0; i < removedIds.length; i += 200) {
+      const { data, error } = await supabase.from(table).select(`id, ${column}`)
+        .in(column, removedIds.slice(i, i + 200))
+      if (error) throw new Error(`${table}: ${error.message}`)
+      for (const r of (data ?? []) as unknown as Record<string, string>[]) rows.push({ id: r.id, ref: r[column] })
     }
-    if (merged % 200 === 0) process.stdout.write(`   ${merged}/${merges.length}\r`)
+    const byTarget = new Map<string, string[]>()
+    for (const r of rows) {
+      const t = target.get(r.ref)!
+      byTarget.set(t, [...(byTarget.get(t) ?? []), r.id])
+    }
+    for (const [to, ids] of byTarget) {
+      for (let i = 0; i < ids.length; i += 200) {
+        const { error } = await supabase.from(table).update({ [column]: to }).in('id', ids.slice(i, i + 200))
+        if (error) throw new Error(`${table} update: ${error.message}`)
+      }
+    }
+    console.log(`   ${table}: ${rows.length} linhas movidas`)
   }
-  console.log(`   ✅ ${merged} grupos juntados, ${failed} com erro`)
+
+  // 2) Completa campos vazios do produto mantido com os dados das cópias
+  let patched = 0
+  for (const m of merges) {
+    const patch: Partial<Product> = {}
+    const donors = m.remove
+    if (m.keep.category === 'outro') {
+      const c = donors.find(d => d.category !== 'outro')?.category
+      if (c) patch.category = c
+    }
+    if (!(m.keep.active_ingredients ?? []).length) {
+      const a = donors.find(d => (d.active_ingredients ?? []).length)?.active_ingredients
+      if (a) patch.active_ingredients = a
+    }
+    if (!m.keep.formulation) {
+      const f = donors.find(d => d.formulation)?.formulation
+      if (f) patch.formulation = f
+    }
+    if (!m.keep.manufacturer) {
+      const f = donors.find(d => d.manufacturer)?.manufacturer
+      if (f) patch.manufacturer = f
+    }
+    if (!Object.keys(patch).length) continue
+    const { error } = await supabase.from('products').update(patch).eq('id', m.keep.id)
+    if (error) console.error(`   erro ao completar "${m.keep.name}": ${error.message}`)
+    else patched++
+  }
+  console.log(`   ${patched} produtos mantidos completados com dados das cópias`)
+
+  // 3) Apaga as cópias em lotes
+  let deleted = 0
+  for (let i = 0; i < removedIds.length; i += 200) {
+    const { error } = await supabase.from('products').delete().in('id', removedIds.slice(i, i + 200))
+    if (error) console.error(`   erro ao apagar lote ${i / 200 + 1}: ${error.message}`)
+    else deleted += Math.min(200, removedIds.length - i)
+  }
+  console.log(`   ✅ ${deleted}/${removedIds.length} cópias apagadas`)
+
 
   const { count } = await supabase.from('products').select('id', { count: 'exact', head: true })
   console.log(`\nProdutos no banco agora: ${count}`)
